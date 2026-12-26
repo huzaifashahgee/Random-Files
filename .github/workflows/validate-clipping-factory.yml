@@ -199,7 +199,7 @@ jobs:
 
           output_key=$(psql "$DATABASE_URL" -tAc "select output_key from clips where id=$render_clip_id" | tr -d '[:space:]')
           test -n "$output_key"
-          curl --silent --show-error --fail "http://127.0.0.1:3000/api/files/$output_key" --output /tmp/cf-rendered.mp4
+          curl --silent --show-error --fail --cookie /tmp/cf-cookies.txt "http://127.0.0.1:3000/api/files/$output_key" --output /tmp/cf-rendered.mp4
           test -s /tmp/cf-rendered.mp4
 
           # The rendered clip can now pass review and enter the internal publishing queue.
