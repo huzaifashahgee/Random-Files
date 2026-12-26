@@ -1,0 +1,25 @@
+name: Package Clipping Factory Review ZIPs
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Package review archives
+        uses: actions/upload-artifact@v4
+        with:
+          name: clipping-factory-review-archives
+          path: |
+            clipping-factory-fullstack-development (4a).zip
+            clipping-factory-fullstack-development (4b).zip
+          if-no-files-found: error
+          retention-days: 3
