@@ -14,9 +14,23 @@ permissions:
 
 jobs:
   validate:
-    name: Install, lint, typecheck and build
+    name: Install, lint, typecheck, build and runtime smoke test
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: clipping_factory_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d clipping_factory_ci"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
     env:
       CI: "true"
       NEXT_TELEMETRY_DISABLED: "1"
@@ -53,3 +67,78 @@ jobs:
       - name: Create production build
         working-directory: app
         run: npm run build
+
+      - name: Runtime smoke test (database, setup, session and rights gate)
+        working-directory: app
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p storage/uploads
+          npm run start -- --hostname 127.0.0.1 > /tmp/cf-next.log 2>&1 &
+          SERVER_PID=$!
+          trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
+
+          for attempt in $(seq 1 60); do
+            if curl --silent --fail http://127.0.0.1:3000/api/health >/dev/null; then
+              break
+            fi
+            sleep 2
+          done
+          curl --silent --fail http://127.0.0.1:3000/api/health >/dev/null
+
+          # The setup endpoint also exercises first-run migrations and demo seeding.
+          setup_code=$(curl --silent --show-error --output /tmp/setup.json --write-out '%{http_code}' \
+            --cookie-jar /tmp/cf-cookies.txt \
+            --request POST http://127.0.0.1:3000/api/auth/setup \
+            --header 'Content-Type: application/json' \
+            --data '{"name":"CI Owner","email":"ci-owner@example.test","password":"CI-test-password-1234","code":"ci-only-not-a-production-secret"}')
+          test "$setup_code" = "200" || { cat /tmp/setup.json; exit 1; }
+
+          # Anonymous writes must be rejected.
+          anon_code=$(curl --silent --output /tmp/anonymous.json --write-out '%{http_code}' \
+            --request POST http://127.0.0.1:3000/api/campaigns \
+            --header 'Content-Type: application/json' \
+            --data '{"name":"Anonymous write attempt"}')
+          test "$anon_code" = "401" || { echo "Expected anonymous write 401, got $anon_code"; cat /tmp/anonymous.json; exit 1; }
+
+          # An authenticated owner can create a campaign.
+          campaign_code=$(curl --silent --show-error --output /tmp/campaign.json --write-out '%{http_code}' \
+            --cookie /tmp/cf-cookies.txt \
+            --request POST http://127.0.0.1:3000/api/campaigns \
+            --header 'Content-Type: application/json' \
+            --data '{"name":"CI Runtime Campaign","objective":"Smoke test","platforms":["tiktok"],"niches":["testing"]}')
+          test "$campaign_code" = "200" || { echo "Campaign creation failed: $campaign_code"; cat /tmp/campaign.json; exit 1; }
+
+          # Use the seeded source whose permission is still pending.
+          source_id=$(psql "$DATABASE_URL" -tAc "select id from media where title = 'Late Desk: the solo session' limit 1" | tr -d '[:space:]')
+          test -n "$source_id"
+
+          clip_code=$(curl --silent --show-error --output /tmp/clip.json --write-out '%{http_code}' \
+            --cookie /tmp/cf-cookies.txt \
+            --request POST http://127.0.0.1:3000/api/clips \
+            --header 'Content-Type: application/json' \
+            --data "{\"mediaId\":$source_id,\"title\":\"CI rights-gate test\",\"caption\":\"Permission check\",\"platforms\":[\"tiktok\"],\"startMs\":0,\"endMs\":5000}")
+          test "$clip_code" = "200" || { echo "Clip creation failed: $clip_code"; cat /tmp/clip.json; exit 1; }
+          clip_id=$(node -e "const x=require('/tmp/clip.json'); process.stdout.write(String(x.data.id))")
+          test -n "$clip_id"
+
+          # Mark the test clip as rendered in the isolated CI database so the approval
+          # test reaches the rights gate rather than failing the earlier readiness check.
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "update clips set render_status='rendered', output_key='00000000-0000-4000-8000-000000000001.mp4' where id=$clip_id"
+
+          submit_code=$(curl --silent --show-error --output /tmp/submit.json --write-out '%{http_code}' \
+            --cookie /tmp/cf-cookies.txt \
+            --request POST "http://127.0.0.1:3000/api/clips/$clip_id" \
+            --header 'Content-Type: application/json' \
+            --data '{"action":"submit"}')
+          test "$submit_code" = "200" || { echo "Clip submission failed: $submit_code"; cat /tmp/submit.json; exit 1; }
+
+          approval_code=$(curl --silent --show-error --output /tmp/approval.json --write-out '%{http_code}' \
+            --cookie /tmp/cf-cookies.txt \
+            --request POST "http://127.0.0.1:3000/api/clips/$clip_id" \
+            --header 'Content-Type: application/json' \
+            --data '{"action":"approve"}')
+          test "$approval_code" = "409" || { echo "Expected rights gate 409, got $approval_code"; cat /tmp/approval.json; exit 1; }
+          grep -q "Rights block this approval" /tmp/approval.json
+
+          echo "Runtime smoke test passed: migrations, seeding, owner setup/session, anonymous-write rejection, authenticated campaign creation, clip submission and pending-rights approval block."
