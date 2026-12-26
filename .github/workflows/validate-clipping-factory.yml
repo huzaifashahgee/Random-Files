@@ -1,0 +1,56 @@
+name: Validate Clipping Factory (4a)
+
+on:
+  push:
+    branches:
+      - clipping-factory-validation
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Install, lint, typecheck and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CI: "true"
+      NEXT_TELEMETRY_DISABLED: "1"
+      # Build-only placeholders. No database is provisioned or contacted.
+      DATABASE_URL: "postgresql://ci:ci@127.0.0.1:5432/clipping_factory_ci"
+      SETUP_CODE: "ci-only-not-a-production-secret"
+    steps:
+      - name: Check out validation branch
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Download selected (4a) baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 \
+            --output clipping-factory-4a.zip \
+            "https://raw.githubusercontent.com/huzaifashahgee/Random-Files/main/clipping-factory-fullstack-development%20%284a%29.zip"
+          unzip -q clipping-factory-4a.zip -d app
+          test -f app/package.json
+
+      - name: Install dependencies
+        working-directory: app
+        run: npm install --no-audit --no-fund
+
+      - name: Run ESLint
+        working-directory: app
+        run: npm run lint
+
+      - name: Run TypeScript checks
+        working-directory: app
+        run: npm run typecheck
+
+      - name: Create production build
+        working-directory: app
+        run: npm run build
