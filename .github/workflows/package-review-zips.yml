@@ -14,8 +14,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          curl --fail --location --retry 3 --output "clipping-factory-fullstack-development.zip" "https://raw.githubusercontent.com/huzaifashahgee/Random-Files/main/clipping-factory-fullstack-development.zip"
           curl --fail --location --retry 3 --output "clipping-factory-fullstack-development (4a).zip" "https://raw.githubusercontent.com/huzaifashahgee/Random-Files/main/clipping-factory-fullstack-development%20%284a%29.zip"
           curl --fail --location --retry 3 --output "clipping-factory-fullstack-development (4b).zip" "https://raw.githubusercontent.com/huzaifashahgee/Random-Files/main/clipping-factory-fullstack-development%20%284b%29.zip"
+          curl --fail --location --retry 3 --output "clipping-factory-fullstack-development (1).zip" "https://raw.githubusercontent.com/huzaifashahgee/Random-Files/main/clipping-factory-fullstack-development%20%281%29.zip"
 
       - name: Verify ZIP archives
         shell: bash
@@ -25,8 +27,10 @@ jobs:
           import zipfile
 
           files = [
+              "clipping-factory-fullstack-development.zip",
               "clipping-factory-fullstack-development (4a).zip",
               "clipping-factory-fullstack-development (4b).zip",
+              "clipping-factory-fullstack-development (1).zip",
           ]
 
           for path in files:
@@ -44,7 +48,9 @@ jobs:
         with:
           name: clipping-factory-review-archives
           path: |
+            clipping-factory-fullstack-development.zip
             clipping-factory-fullstack-development (4a).zip
             clipping-factory-fullstack-development (4b).zip
+            clipping-factory-fullstack-development (1).zip
           if-no-files-found: error
           retention-days: 3
