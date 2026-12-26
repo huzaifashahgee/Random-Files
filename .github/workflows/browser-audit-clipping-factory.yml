@@ -1,0 +1,133 @@
+name: Clipping Factory browser UI audit
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - clipping-factory-validation
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  browser-audit:
+    name: Launch app and inspect rendered UI
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: clipping_factory_browser_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d clipping_factory_browser_ci"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      CI: "true"
+      NEXT_TELEMETRY_DISABLED: "1"
+      DATABASE_URL: "postgresql://ci:ci@127.0.0.1:5432/clipping_factory_browser_ci"
+      SETUP_CODE: "ci-browser-only-not-a-production-secret"
+    steps:
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Download selected (4a) baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 \
+            --output clipping-factory-4a.zip \
+            "https://raw.githubusercontent.com/huzaifashahgee/Random-Files/main/clipping-factory-fullstack-development%20%284a%29.zip"
+          unzip -q clipping-factory-4a.zip -d app
+          test -f app/package.json
+
+      - name: Install dependencies and browser
+        working-directory: app
+        run: |
+          npm install --no-audit --no-fund
+          npm install --no-save --no-audit --no-fund playwright
+          npx playwright install --with-deps chromium
+
+      - name: Build application
+        working-directory: app
+        run: npm run build
+
+      - name: Start app and initialise isolated test owner
+        working-directory: app
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p storage/uploads
+          npm run start -- --hostname 127.0.0.1 > /tmp/cf-next.log 2>&1 &
+          echo $! > /tmp/cf-server.pid
+          for attempt in $(seq 1 60); do
+            if curl --silent --fail http://127.0.0.1:3000/api/health >/dev/null; then break; fi
+            sleep 2
+          done
+          curl --silent --fail http://127.0.0.1:3000/api/health >/dev/null
+          setup_code=$(curl --silent --show-error --output /tmp/setup.json --write-out '%{http_code}' \
+            --cookie-jar /tmp/cf-browser-cookies.txt \
+            --request POST http://127.0.0.1:3000/api/auth/setup \
+            --header 'Content-Type: application/json' \
+            --data '{"name":"Browser CI Owner","email":"browser-ci@example.test","password":"Browser-CI-password-1234","code":"ci-browser-only-not-a-production-secret"}')
+          test "$setup_code" = "200" || { cat /tmp/setup.json; exit 1; }
+
+      - name: Inspect dashboard and discover navigation with Playwright
+        working-directory: app
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ../browser-audit
+          cat > /tmp/cf-browser-audit.cjs <<'EOF'
+          const { chromium } = require('playwright');
+          (async () => {
+            const browser = await chromium.launch({ headless: true });
+            const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+            const page = await context.newPage();
+            const errors = [];
+            page.on('pageerror', error => errors.push(error.message));
+            page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+            const response = await page.goto('http://127.0.0.1:3000/', { waitUntil: 'networkidle', timeout: 60000 });
+            await page.screenshot({ path: '../browser-audit/dashboard.png', fullPage: true });
+            const snapshot = await page.evaluate(() => ({
+              title: document.title,
+              url: location.href,
+              headings: [...document.querySelectorAll('h1,h2,h3')].map(x => x.innerText.trim()).filter(Boolean),
+              links: [...document.querySelectorAll('a')].map(a => ({ text: a.innerText.trim(), href: a.getAttribute('href') })).filter(x => x.text || x.href),
+              buttons: [...document.querySelectorAll('button')].map(b => b.innerText.trim()).filter(Boolean),
+              bodyText: document.body.innerText.slice(0, 20000),
+              forms: [...document.querySelectorAll('form')].map(f => ({ action: f.getAttribute('action'), method: f.method }))
+            }));
+            const report = { httpStatus: response && response.status(), ...snapshot, browserErrors: errors };
+            require('fs').writeFileSync('../browser-audit/dashboard-report.json', JSON.stringify(report, null, 2));
+            console.log('BROWSER_UI_AUDIT_REPORT=' + JSON.stringify(report));
+            if (!response || !response.ok() || !snapshot.bodyText.trim()) process.exitCode = 1;
+            await browser.close();
+          })().catch(error => { console.error(error); process.exit(1); });
+          EOF
+          NODE_PATH="$PWD/node_modules" node /tmp/cf-browser-audit.cjs
+
+      - name: Upload browser audit evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: clipping-factory-browser-audit
+          path: browser-audit/
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Stop application
+        if: always()
+        run: |
+          if [ -f /tmp/cf-server.pid ]; then kill "$(cat /tmp/cf-server.pid)" 2>/dev/null || true; fi
