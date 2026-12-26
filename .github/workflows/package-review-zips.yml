@@ -5,16 +5,41 @@ on:
 
 permissions:
   contents: read
-  actions: write
 
 jobs:
   package:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - name: Download review archives
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 --output "clipping-factory-fullstack-development (4a).zip" "https://raw.githubusercontent.com/huzaifashahgee/Random-Files/main/clipping-factory-fullstack-development%20%284a%29.zip"
+          curl --fail --location --retry 3 --output "clipping-factory-fullstack-development (4b).zip" "https://raw.githubusercontent.com/huzaifashahgee/Random-Files/main/clipping-factory-fullstack-development%20%284b%29.zip"
 
-      - name: Package review archives
+      - name: Verify ZIP archives
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os
+          import zipfile
+
+          files = [
+              "clipping-factory-fullstack-development (4a).zip",
+              "clipping-factory-fullstack-development (4b).zip",
+          ]
+
+          for path in files:
+              if not os.path.isfile(path) or os.path.getsize(path) == 0:
+                  raise SystemExit(f"Missing or empty archive: {path}")
+              with zipfile.ZipFile(path) as archive:
+                  bad_member = archive.testzip()
+                  if bad_member:
+                      raise SystemExit(f"Corrupt member in {path}: {bad_member}")
+                  print(f"PASS: {path} — {os.path.getsize(path):,} bytes, {len(archive.namelist())} entries")
+          PY
+
+      - name: Upload review archives
         uses: actions/upload-artifact@v4
         with:
           name: clipping-factory-review-archives
