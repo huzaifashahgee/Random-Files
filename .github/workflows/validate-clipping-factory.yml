@@ -1,6 +1,9 @@
 name: Validate Clipping Factory (4a)
 
 on:
+  pull_request:
+    branches:
+      - main
   push:
     branches:
       - clipping-factory-validation
